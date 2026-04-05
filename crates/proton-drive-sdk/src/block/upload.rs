@@ -2,8 +2,10 @@ use crate::client::ProtonDriveClient;
 use crate::node::draft::RevisionDraft;
 use proton_rpgp::{AsPublicKeyRef, pgp::ser::Serialize};
 use sha2::Digest;
+use std::sync::Arc;
 
 pub struct BlockUploadResult {
+    pub block_number: i32,
     pub size: usize,
     pub sha256_digest: Vec<u8>,
 }
@@ -24,17 +26,19 @@ impl BlockUploader {
     pub async fn upload_content(
         &self,
         client: &ProtonDriveClient,
-        draft: &RevisionDraft,
+        draft: &Arc<RevisionDraft>,
         block_number: i32,
-        plain_data: &[u8],
-        on_block_progress: Option<&Box<dyn Fn(i64) + Send + Sync>>,
+        plain_data: Vec<u8>,
+        on_block_progress: Option<Arc<dyn Fn(i64) + Send + Sync>>,
     ) -> anyhow::Result<BlockUploadResult> {
+        let _block_permit = self.queue.start_block().await?;
+
         tracing::debug!(block_number, size = plain_data.len(), "Uploading block");
         let plain_data_len = plain_data.len();
 
         // 1. Sign the plain data
         let signer = proton_rpgp::Signer::default().with_signing_key(&draft.signing_key.0);
-        let signature = signer.sign_detached(plain_data, proton_rpgp::DataEncoding::Auto)?;
+        let signature = signer.sign_detached(&plain_data, proton_rpgp::DataEncoding::Auto)?;
 
         // 2. Encrypt the signature using the file key
         let signature_encryptor = proton_rpgp::Encryptor::default()
@@ -50,7 +54,7 @@ impl BlockUploader {
             .with_session_key(sk)
             .with_signing_key(&draft.signing_key.0);
 
-        let content_result = content_encryptor.encrypt(plain_data)?;
+        let content_result = content_encryptor.encrypt(&plain_data)?;
         let encrypted_data = content_result.to_bytes()?;
 
         // 4. Compute SHA256 of the ENCRYPTED data
@@ -107,6 +111,7 @@ impl BlockUploader {
         }
 
         Ok(BlockUploadResult {
+            block_number,
             size: plain_data_len,
             sha256_digest,
         })

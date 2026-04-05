@@ -80,7 +80,7 @@ impl StorageApiClient for DefaultStorageApiClient {
                 sleep(delay).await;
             }
 
-            let blob_part = reqwest::multipart::Part::bytes(Vec::<u8>::from(data.clone()))
+            let blob_part = reqwest::multipart::Part::bytes(data.to_vec())
                 .file_name("blob")
                 .mime_str("application/octet-stream")?;
 

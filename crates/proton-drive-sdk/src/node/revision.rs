@@ -183,8 +183,8 @@ impl RevisionOperations {
 
         Ok(RevisionWriter {
             client: Arc::new(client.clone()),
-            draft,
-            release_blocks_action,
+            draft: Arc::new(draft),
+            release_blocks_action: Arc::from(release_blocks_action),
             _file_permit: file_permit,
             target_block_size: client.target_block_size(),
             total_written: 0,
@@ -252,8 +252,8 @@ impl RevisionOperations {
 
 pub struct RevisionWriter {
     client: Arc<ProtonDriveClient>,
-    draft: RevisionDraft,
-    release_blocks_action: Box<dyn Fn(i32) + Send + Sync>,
+    draft: Arc<RevisionDraft>,
+    release_blocks_action: Arc<dyn Fn(i32) + Send + Sync>,
     _file_permit: tokio::sync::OwnedSemaphorePermit,
     target_block_size: usize,
     total_written: i64,
@@ -275,10 +275,20 @@ impl RevisionWriter {
         mut content_stream: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
         on_progress: Arc<dyn Fn(i64, i64) + Send + Sync>,
     ) -> anyhow::Result<()> {
+        use crate::block::upload::BlockUploadResult;
+        use tokio::task::JoinSet;
+
         tracing::debug!(expected_size = self.expected_size, "Starting write");
-        let mut buffer = vec![0u8; self.target_block_size];
+
+        let mut join_set: JoinSet<anyhow::Result<BlockUploadResult>> = JoinSet::new();
+        // Pending results that arrived out of order, keyed by block_number.
+        let mut pending_results: std::collections::BTreeMap<i32, BlockUploadResult> =
+            std::collections::BTreeMap::new();
+        let mut next_block_to_commit: i32 = self.block_number;
 
         loop {
+            // 1. Read one full block from the stream (sequential — needed for SHA-1).
+            let mut buffer = vec![0u8; self.target_block_size];
             let mut n = 0;
             while n < self.target_block_size {
                 let read_bytes = content_stream.read(&mut buffer[n..]).await?;
@@ -292,37 +302,74 @@ impl RevisionWriter {
                 break;
             }
 
-            let block_data = &buffer[..n];
-            sha1::Digest::update(&mut self.sha1_hasher, block_data);
+            buffer.truncate(n);
 
-            let on_block_progress: Box<dyn Fn(i64) + Send + Sync> = Box::new({
-                let on_progress = on_progress.clone();
-                let current_total = self.total_written;
-                let expected_size = self.expected_size;
-                move |progress| {
-                    on_progress(current_total + progress, expected_size);
-                }
+            // 2. Update the rolling SHA-1 hash (must be done in order).
+            sha1::Digest::update(&mut self.sha1_hasher, &buffer);
+
+            // 3. Spawn the upload task (encrypt + prepare + upload happen concurrently).
+            let client = self.client.clone();
+            let draft = self.draft.clone();
+            let block_number = self.block_number;
+            let current_total = self.total_written;
+            let expected_size = self.expected_size;
+            let on_progress_clone = on_progress.clone();
+
+            let on_block_progress: Arc<dyn Fn(i64) + Send + Sync> = Arc::new(move |progress| {
+                on_progress_clone(current_total + progress, expected_size);
             });
 
-            let result = self
-                .client
-                .block_uploader()
-                .upload_content(
-                    &self.client,
-                    &self.draft,
-                    self.block_number,
-                    block_data,
-                    Some(&on_block_progress),
-                )
-                .await?;
+            join_set.spawn(async move {
+                client
+                    .block_uploader()
+                    .upload_content(
+                        &client,
+                        &draft,
+                        block_number,
+                        buffer,
+                        Some(on_block_progress),
+                    )
+                    .await
+            });
 
-            self.digests.extend_from_slice(&result.sha256_digest);
-            self.block_sizes.push(n as i32);
             self.total_written += n as i64;
             self.block_number += 1;
 
+            // 4. Drain any completed tasks (non-blocking) and commit results in order.
+            while let Some(result) = join_set.try_join_next() {
+                let result = result??;
+                pending_results.insert(result.block_number, result);
+            }
+
+            while let Some(result) = pending_results.remove(&next_block_to_commit) {
+                self.digests.extend_from_slice(&result.sha256_digest);
+                self.block_sizes.push(result.size as i32);
+                next_block_to_commit += 1;
+                (self.release_blocks_action)(1);
+            }
+        }
+
+        // 5. Wait for all remaining in-flight uploads to complete.
+        while let Some(result) = join_set.join_next().await {
+            let result = result??;
+            pending_results.insert(result.block_number, result);
+        }
+
+        // 6. Commit any remaining results in order.
+        while let Some(result) = pending_results.remove(&next_block_to_commit) {
+            self.digests.extend_from_slice(&result.sha256_digest);
+            self.block_sizes.push(result.size as i32);
+            next_block_to_commit += 1;
             (self.release_blocks_action)(1);
         }
+
+        if !pending_results.is_empty() {
+            anyhow::bail!(
+                "Block ordering mismatch: {} blocks could not be committed in sequence",
+                pending_results.len()
+            );
+        }
+
         Ok(())
     }
     pub async fn upload_thumbnails(
