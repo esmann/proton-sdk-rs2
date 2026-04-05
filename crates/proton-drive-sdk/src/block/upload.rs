@@ -3,6 +3,7 @@ use crate::node::draft::RevisionDraft;
 use proton_rpgp::{AsPublicKeyRef, pgp::ser::Serialize};
 use sha2::Digest;
 use std::sync::Arc;
+use tokio::sync::OwnedSemaphorePermit;
 
 pub struct BlockUploadResult {
     pub block_number: i32,
@@ -22,7 +23,14 @@ impl BlockUploader {
         }
     }
 
-    #[tracing::instrument(skip(self, client, draft, plain_data, on_block_progress))]
+    /// Encrypts and uploads a single block.
+    ///
+    /// The caller must pass a `block_permit` obtained from
+    /// [`TransferQueue::start_block`] **before** buffering the plaintext data.
+    /// This keeps the permit acquisition in the read-loop so that at most
+    /// `max_degree_of_parallelism` blocks are in memory at any time.
+    /// The permit is held until the upload finishes, then dropped automatically.
+    #[tracing::instrument(skip(self, client, draft, plain_data, on_block_progress, _block_permit))]
     pub async fn upload_content(
         &self,
         client: &ProtonDriveClient,
@@ -30,8 +38,8 @@ impl BlockUploader {
         block_number: i32,
         plain_data: Vec<u8>,
         on_block_progress: Option<Arc<dyn Fn(i64) + Send + Sync>>,
+        _block_permit: OwnedSemaphorePermit,
     ) -> anyhow::Result<BlockUploadResult> {
-        let _block_permit = self.queue.start_block().await?;
 
         tracing::debug!(block_number, size = plain_data.len(), "Uploading block");
         let plain_data_len = plain_data.len();

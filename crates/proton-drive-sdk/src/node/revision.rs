@@ -287,7 +287,11 @@ impl RevisionWriter {
         let mut next_block_to_commit: i32 = self.block_number;
 
         loop {
-            // 1. Read one full block from the stream (sequential — needed for SHA-1).
+            // 1. Acquire a block permit BEFORE reading — this bounds total memory
+            //    to at most `max_degree_of_parallelism` in-flight blocks.
+            let block_permit = self.client.block_uploader().queue.start_block().await?;
+
+            // 2. Read one full block from the stream (sequential — needed for SHA-1).
             let mut buffer = vec![0u8; self.target_block_size];
             let mut n = 0;
             while n < self.target_block_size {
@@ -299,15 +303,19 @@ impl RevisionWriter {
             }
 
             if n == 0 {
+                // Nothing left to read — drop the unused permit.
+                drop(block_permit);
                 break;
             }
 
             buffer.truncate(n);
 
-            // 2. Update the rolling SHA-1 hash (must be done in order).
+            // 3. Update the rolling SHA-1 hash (must be done in order).
             sha1::Digest::update(&mut self.sha1_hasher, &buffer);
 
-            // 3. Spawn the upload task (encrypt + prepare + upload happen concurrently).
+            // 4. Spawn the upload task (encrypt + prepare + upload happen concurrently).
+            //    The permit is moved into the task and held until the upload finishes,
+            //    which is what caps the number of concurrent in-flight blocks.
             let client = self.client.clone();
             let draft = self.draft.clone();
             let block_number = self.block_number;
@@ -328,6 +336,7 @@ impl RevisionWriter {
                         block_number,
                         buffer,
                         Some(on_block_progress),
+                        block_permit,
                     )
                     .await
             });
@@ -335,7 +344,7 @@ impl RevisionWriter {
             self.total_written += n as i64;
             self.block_number += 1;
 
-            // 4. Drain any completed tasks (non-blocking) and commit results in order.
+            // 5. Drain any completed tasks (non-blocking) and commit results in order.
             while let Some(result) = join_set.try_join_next() {
                 let result = result??;
                 pending_results.insert(result.block_number, result);
@@ -349,13 +358,13 @@ impl RevisionWriter {
             }
         }
 
-        // 5. Wait for all remaining in-flight uploads to complete.
+        // 6. Wait for all remaining in-flight uploads to complete.
         while let Some(result) = join_set.join_next().await {
             let result = result??;
             pending_results.insert(result.block_number, result);
         }
 
-        // 6. Commit any remaining results in order.
+        // 7. Commit any remaining results in order.
         while let Some(result) = pending_results.remove(&next_block_to_commit) {
             self.digests.extend_from_slice(&result.sha256_digest);
             self.block_sizes.push(result.size as i32);
