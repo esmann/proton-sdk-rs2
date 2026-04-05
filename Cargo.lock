@@ -1558,7 +1558,6 @@ dependencies = [
  "memchr",
  "nix",
  "page_size",
- "pkg-config",
  "smallvec",
  "zerocopy 0.8.39",
 ]

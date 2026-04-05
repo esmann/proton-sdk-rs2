@@ -753,9 +753,11 @@ impl ProtonDriveClient {
             .first_or_octet_stream()
             .to_string();
 
-        let file_data = std::fs::read(path)?;
+        // Generate thumbnails from the file path. For images this temporarily
+        // loads the image for decoding but frees it before the upload begins,
+        // keeping peak memory low. Non-image files skip this entirely.
         let (thumbnails, media_info) = if media_type.starts_with("image/") {
-            crate::utils::thumbnail::ThumbnailGenerator::generate_thumbnails(&file_data)
+            crate::utils::thumbnail::ThumbnailGenerator::generate_thumbnails_from_path(path)
         } else {
             (Vec::new(), None)
         };
@@ -773,8 +775,11 @@ impl ProtonDriveClient {
             )
             .await?;
 
+        // Stream the file from disk instead of reading the entire contents
+        // into memory, so uploads work well on memory-constrained devices.
+        let file = tokio::fs::File::open(path).await?;
         uploader
-            .upload_from_stream(Box::new(std::io::Cursor::new(file_data)), thumbnails, on_progress)
+            .upload_from_stream(Box::new(file), thumbnails, on_progress)
             .await
     }
 
