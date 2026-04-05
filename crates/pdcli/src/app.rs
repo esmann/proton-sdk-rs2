@@ -1,5 +1,5 @@
 use futures::StreamExt;
-use proton_drive_sdk::client::ProtonDriveClient;
+use proton_drive_sdk::client::{ProtonDriveClient, ProtonDriveClientOptions};
 use proton_drive_sdk::device_ops::Device;
 use proton_drive_sdk::node::NodeUid;
 use proton_drive_sdk::photo::ProtonPhotosClient;
@@ -46,9 +46,18 @@ impl AppState {
     pub async fn new(
         mut session: ProtonAPISession,
     ) -> anyhow::Result<Self> {
+        let settings = Settings::load().unwrap_or_default();
+
         let pb = crate::ui::spinner("Connecting to Proton Drive…");
         let drive = Arc::new(
-            ProtonDriveClient::new_with_preflight_auth(&mut session, None).await?,
+            ProtonDriveClient::new_with_preflight_auth_and_options(
+                &mut session,
+                ProtonDriveClientOptions {
+                    block_transfer_parallelism: settings.max_degree_of_parallelism,
+                    ..Default::default()
+                },
+            )
+            .await?,
         );
         pb.set_message("Connecting to Proton Photos…");
         let photos = Arc::new(ProtonPhotosClient::new(&session, None)?);
@@ -96,7 +105,6 @@ impl AppState {
             media_type: None,
         });
 
-        let settings = Settings::load().unwrap_or_default();
 
         // Hydrate in-memory caches from SQLite so first `ls` is instant.
         let trash_items_cached = index.load_trash_cache();

@@ -5,7 +5,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub struct TransferQueue {
     file_semaphore: Arc<Semaphore>,
     block_semaphore: Arc<Semaphore>,
-    #[allow(dead_code)]
     max_degree_of_parallelism: usize,
 }
 
@@ -16,6 +15,11 @@ impl TransferQueue {
             block_semaphore: Arc::new(Semaphore::new(max_degree_of_parallelism)),
             max_degree_of_parallelism,
         }
+    }
+
+    /// Returns the maximum number of concurrent block transfers allowed.
+    pub fn max_degree_of_parallelism(&self) -> usize {
+        self.max_degree_of_parallelism
     }
 
     pub async fn start_file(&self) -> anyhow::Result<OwnedSemaphorePermit> {

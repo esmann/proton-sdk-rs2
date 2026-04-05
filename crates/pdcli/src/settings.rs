@@ -8,6 +8,9 @@ pub struct Settings {
     /// Maximum number of entries in the secret cache before LRU eviction kicks in.
     /// `None` (default) means the cache grows without bound.
     pub secret_cache_max_size: Option<usize>,
+    /// Maximum number of concurrent block uploads/downloads.
+    /// `None` (default) uses the automatic heuristic: `max(min(cpus / 2, 8), 2)`.
+    pub max_degree_of_parallelism: Option<usize>,
 }
 
 impl Default for Settings {
@@ -15,6 +18,7 @@ impl Default for Settings {
         Self {
             entity_cache_max_size: None,
             secret_cache_max_size: None,
+            max_degree_of_parallelism: None,
         }
     }
 }

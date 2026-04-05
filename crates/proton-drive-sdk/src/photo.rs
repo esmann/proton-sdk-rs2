@@ -66,6 +66,7 @@ impl ProtonPhotosClient {
             session,
             Arc::new(PhotosApiClientsFactory),
             uid,
+            None,
         )?;
 
         // Build the photos-specific API client and entity cache using the same

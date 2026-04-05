@@ -29,6 +29,12 @@ fn show(state: &AppState) -> anyhow::Result<()> {
         style(s.secret_cache_max_size.map_or("unlimited".to_string(), |n| n.to_string())).green(),
         style("(positive integer, or unset for unlimited)").dim()
     );
+    eprintln!(
+        "  {} = {}   {}",
+        style("max_degree_of_parallelism").cyan(),
+        style(s.max_degree_of_parallelism.map_or("auto".to_string(), |n| n.to_string())).green(),
+        style(format!("(positive integer, or unset for auto — currently {})", state.drive.upload_parallelism())).dim()
+    );
     Ok(())
 }
 
@@ -53,6 +59,26 @@ fn set_value(args: &[String]) -> anyhow::Result<()> {
             }
             s.save()?;
             let display = parsed.map_or("unlimited".to_string(), |n| n.to_string());
+            eprintln!(
+                "{}  {} = {}",
+                style("✓").green().bold(),
+                style(key).cyan(),
+                style(&display).green(),
+            );
+            eprintln!("{}", style("Restart pdcli for the change to take effect.").dim());
+        }
+        "max_degree_of_parallelism" => {
+            let parsed: Option<usize> = if val.is_empty() || val == "auto" || val == "none" {
+                None
+            } else {
+                let n: usize = val.parse().map_err(|_| anyhow::anyhow!("{key} must be a positive integer or 'auto'"))?;
+                anyhow::ensure!(n > 0, "{key} must be greater than 0");
+                Some(n)
+            };
+            let mut s = Settings::load().unwrap_or_default();
+            s.max_degree_of_parallelism = parsed;
+            s.save()?;
+            let display = parsed.map_or("auto".to_string(), |n| n.to_string());
             eprintln!(
                 "{}  {} = {}",
                 style("✓").green().bold(),

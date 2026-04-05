@@ -54,6 +54,10 @@ pub struct ProtonDriveClientOptions {
     pub api_call_timeout: Option<u32>,
     /// The amount of time in seconds before a timeout for storage-based api's. 
     pub storage_call_timeout: Option<u32>,
+    /// Maximum number of concurrent block uploads/downloads.
+    ///
+    /// When `None`, defaults to `max(min(available_cpus / 2, 8), 2)`.
+    pub block_transfer_parallelism: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -86,6 +90,7 @@ impl ProtonDriveClient {
             session,
             Arc::new(DefaultDriveApiClientsFactory),
             uid,
+            None,
         )
     }
 
@@ -101,6 +106,22 @@ impl ProtonDriveClient {
             session,
             Arc::new(DefaultDriveApiClientsFactory),
             uid,
+            None,
+        )
+    }
+
+    /// Like [`Self::new_with_preflight_auth`] but accepts [`ProtonDriveClientOptions`]
+    /// for fine-grained configuration (e.g. `block_transfer_parallelism`).
+    pub async fn new_with_preflight_auth_and_options(
+        session: &mut ProtonAPISession,
+        options: ProtonDriveClientOptions,
+    ) -> anyhow::Result<Self> {
+        session.ensure_authenticated().await?;
+        Self::from_session_with_drive_api_clients_factory(
+            session,
+            Arc::new(DefaultDriveApiClientsFactory),
+            options.uid,
+            options.block_transfer_parallelism,
         )
     }
 
@@ -131,6 +152,7 @@ impl ProtonDriveClient {
         session: &ProtonAPISession,
         drive_api_clients_factory: Arc<dyn DriveApiClientsFactory>,
         uid: Option<String>,
+        block_transfer_parallelism: Option<usize>,
     ) -> anyhow::Result<Self> {
         let default_api_http_client = session.get_http_client(
             Some(ProtonDriveDefaults::DRIVE_BASE_ROUTE.to_string()),
@@ -180,6 +202,7 @@ impl ProtonDriveClient {
             uid.unwrap_or_else(generate_uid),
             Some(session.token_credential.clone()),
             session.client_config.base_url.to_string(),
+            block_transfer_parallelism,
         )
     }
 
@@ -197,6 +220,7 @@ impl ProtonDriveClient {
         uid: String,
         token_credential: Option<TokenCredential>,
         _api_url: String,
+        block_transfer_parallelism: Option<usize>,
     ) -> anyhow::Result<Self> {
         let api = drive_api_clients_factory.create(
             default_api_http_client.clone(),
@@ -218,7 +242,7 @@ impl ProtonDriveClient {
             feature_flag_provider,
             telemetry,
             uid,
-            None,
+            block_transfer_parallelism,
         ))
     }
 
@@ -239,6 +263,7 @@ impl ProtonDriveClient {
         let storage_api_timeout = options
             .storage_call_timeout
             .unwrap_or(ProtonDriveDefaults::STORAGE_API_TIMEOUT_SECONDS);
+        let block_transfer_parallelism = options.block_transfer_parallelism;
 
         let default_api_http_client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(default_api_timeout as u64))
@@ -269,6 +294,7 @@ impl ProtonDriveClient {
             options.uid.unwrap_or_else(generate_uid),
             None,
             api_base_url,
+            block_transfer_parallelism,
         )
     }
 
@@ -396,6 +422,11 @@ impl ProtonDriveClient {
     /// Returns the block uploader, which manages upload parallelism.
     pub fn block_uploader(&self) -> &BlockUploader {
         &self.block_uploader
+    }
+
+    /// Returns the maximum number of concurrent block uploads.
+    pub fn upload_parallelism(&self) -> usize {
+        self.block_uploader.queue.max_degree_of_parallelism()
     }
 
     /// Returns the block downloader used for file content.

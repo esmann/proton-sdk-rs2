@@ -342,6 +342,14 @@ pub async fn put(args: &[String], state: &AppState) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("put: cannot resolve current directory"))?;
 
     let size = std::fs::metadata(&local_path)?.len() as i64;
+    eprintln!(
+        "{}",
+        console::style(format!(
+            "Uploading with max_degree_of_parallelism = {}",
+            state.drive.upload_parallelism()
+        ))
+        .dim()
+    );
     let pb = crate::ui::upload_bar(size);
     let file_display = local_path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
     pb.set_message(file_display.clone());
@@ -446,7 +454,15 @@ async fn put_directory(local_path: &PathBuf, state: &AppState) -> anyhow::Result
         return Ok(());
     }
 
-    eprintln!("Uploading {} file(s)…", files.len());
+    eprintln!(
+        "{}",
+        console::style(format!(
+            "Uploading {} file(s) with max_degree_of_parallelism = {}",
+            files.len(),
+            state.drive.upload_parallelism()
+        ))
+        .dim()
+    );
     let mut uploaded = 0usize;
     let mut skipped = 0usize;
 
